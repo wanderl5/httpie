@@ -788,6 +788,45 @@ network.add_argument(
     """,
 )
 network.add_argument(
+    '--assert-json',
+    default=[],
+    action='append',
+    metavar='JSONPATH=VALUE',
+    short_help='Assert JSON response body fields using JSONPath expressions.',
+    help="""
+    Assert that the JSON response body contains specific values at given
+    JSONPath locations. This option can be specified multiple times to assert
+    multiple conditions. All assertions must pass for the command to succeed.
+
+    The format is: JSONPATH=EXPECTED_VALUE
+
+    JSONPath syntax:
+        $.field         - Access a field in the root object
+        $.field.nested  - Access nested fields
+        $.array[0]      - Access array elements by index
+        $[0]            - Access root array elements
+        $.*             - Wildcard (matches any field)
+        $..field        - Recursive descent (find field anywhere)
+
+    Expected values are parsed as JSON:
+        --assert-json '$.status=ok'      - String value "ok"
+        --assert-json '$.count=42'       - Number 42
+        --assert-json '$.ready=true'     - Boolean true
+        --assert-json '$.data=null'      - JSON null
+        --assert-json '$.items=[1,2,3]'  - Array
+
+    If the assertion fails, HTTPie outputs the difference to stderr and exits
+    with a non-zero status code. This option implies the response body will be
+    fully read and parsed as JSON, even with --stream.
+
+    Example:
+        http GET api.example.com/health \
+            --assert-json '$.status=ok' \
+            --assert-json '$.ready=true'
+
+    """,
+)
+network.add_argument(
     '--path-as-is',
     default=False,
     action='store_true',

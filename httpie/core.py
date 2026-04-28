@@ -23,6 +23,7 @@ from .output.models import ProcessingOptions
 from .output.writer import write_message, write_stream, write_raw_data, MESSAGE_SEPARATOR_BYTES
 from .plugins.registry import plugin_manager
 from .status import ExitStatus, http_status_to_exit_status
+from .json_assertions import run_assertions, format_assertion_error
 from .utils import unwrap_context
 from .internal.update_warnings import check_updates
 from .internal.daemon_runner import is_daemon_mode, run_daemon_task
@@ -231,6 +232,8 @@ def program(args: argparse.Namespace, env: Environment) -> ExitStatus:
                     exit_status = http_status_to_exit_status(http_status=message.status_code, follow=args.follow)
                     if exit_status != ExitStatus.SUCCESS and (not env.stdout_isatty or args.quiet == 1):
                         env.log_error(f'HTTP {message.raw.status} {message.raw.reason}', level=LogLevel.WARNING)
+                if args.assert_json:
+                    _ = message.content
             write_message(
                 requests_message=message,
                 env=env,
@@ -240,6 +243,26 @@ def program(args: argparse.Namespace, env: Environment) -> ExitStatus:
                 processing_options=processing_options
             )
             prev_with_body = output_options.body
+
+        if args.assert_json and final_response is not None:
+            try:
+                json_data = final_response.json()
+            except ValueError as e:
+                exit_status = ExitStatus.ERROR_JSON_ASSERTION
+                env.log_error(
+                    f'JSON assertion failed: unable to parse response body as JSON: {e}',
+                    level=LogLevel.ERROR
+                )
+            else:
+                all_passed, results = run_assertions(json_data, args.assert_json)
+                if not all_passed:
+                    exit_status = ExitStatus.ERROR_JSON_ASSERTION
+                    for result in results:
+                        if not result.success:
+                            env.log_error(
+                                format_assertion_error(result),
+                                level=LogLevel.ERROR
+                            )
 
         # Cleanup
         if force_separator:
