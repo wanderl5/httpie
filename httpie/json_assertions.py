@@ -252,25 +252,8 @@ def _compare_values(actual: Any, expected: Any) -> bool:
     if actual is None or expected is None:
         return False
 
-    if isinstance(expected, str) and not isinstance(actual, str):
-        try:
-            actual_str = str(actual)
-            return actual_str == expected
-        except Exception:
-            return False
-
     if type(actual) != type(expected):
-        try:
-            if isinstance(expected, bool):
-                return bool(actual) == expected
-            if isinstance(expected, int):
-                return int(actual) == expected
-            if isinstance(expected, float):
-                return float(actual) == expected
-            if isinstance(expected, str):
-                return str(actual) == expected
-        except (TypeError, ValueError):
-            return False
+        return False
 
     if isinstance(expected, (list, tuple)):
         if len(actual) != len(expected):
