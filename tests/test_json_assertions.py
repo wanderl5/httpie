@@ -42,14 +42,26 @@ class TestCompareValues:
         assert _compare_values(0, False) is False
         assert _compare_values(True, 1) is False
         assert _compare_values(False, 0) is False
-        assert _compare_values(1.0, 1) is False
-        assert _compare_values(1, 1.0) is False
+        assert _compare_values(1.0, True) is False
+        assert _compare_values(True, 1.0) is False
+        assert _compare_values('1.0', 1.0) is False
         assert _compare_values(None, False) is False
         assert _compare_values(None, 0) is False
         assert _compare_values(None, '') is False
         assert _compare_values('', False) is False
         assert _compare_values([], False) is False
         assert _compare_values({}, False) is False
+
+    def test_json_numbers_should_be_equal(self):
+        assert _compare_values(1, 1.0) is True
+        assert _compare_values(1.0, 1) is True
+        assert _compare_values(42, 42.0) is True
+        assert _compare_values(42.0, 42) is True
+        assert _compare_values(0, 0.0) is True
+        assert _compare_values(0.0, 0) is True
+        assert _compare_values(-1, -1.0) is True
+        assert _compare_values(3.14, 3.14) is True
+        assert _compare_values(3.14, 3) is False
 
     def test_list_comparison(self):
         assert _compare_values([1, 2, 3], [1, 2, 3]) is True
@@ -471,3 +483,121 @@ class TestHTTPIntegration:
             tolerate_error_exit_status=True,
         )
         assert r.exit_status == ExitStatus.ERROR_HTTP_5XX
+
+    def test_json_number_int_vs_float_should_pass(self):
+        body = json.dumps({'count': 1})
+        responses.add(
+            responses.GET,
+            DUMMY_URL,
+            body=body,
+            content_type='application/json',
+        )
+        r = http(
+            '--assert-json', '$.count=1.0',
+            DUMMY_URL,
+        )
+        assert r.exit_status == ExitStatus.SUCCESS
+
+        responses.reset()
+        body = json.dumps({'count': 1.0})
+        responses.add(
+            responses.GET,
+            DUMMY_URL,
+            body=body,
+            content_type='application/json',
+        )
+        r = http(
+            '--assert-json', '$.count=1',
+            DUMMY_URL,
+        )
+        assert r.exit_status == ExitStatus.SUCCESS
+
+    def test_regression_string_false_vs_bool_true_should_fail(self):
+        body = json.dumps({'ready': 'false'})
+        responses.add(
+            responses.GET,
+            DUMMY_URL,
+            body=body,
+            content_type='application/json',
+        )
+        r = http(
+            '--assert-json', '$.ready=true',
+            DUMMY_URL,
+            tolerate_error_exit_status=True,
+        )
+        assert r.exit_status == ExitStatus.ERROR_JSON_ASSERTION
+        assert 'JSON assertion failed: $.ready' in r.stderr
+        assert 'expected: true' in r.stderr
+        assert 'actual: "false"' in r.stderr
+
+    def test_regression_string_true_vs_bool_true_should_fail(self):
+        body = json.dumps({'ready': 'true'})
+        responses.add(
+            responses.GET,
+            DUMMY_URL,
+            body=body,
+            content_type='application/json',
+        )
+        r = http(
+            '--assert-json', '$.ready=true',
+            DUMMY_URL,
+            tolerate_error_exit_status=True,
+        )
+        assert r.exit_status == ExitStatus.ERROR_JSON_ASSERTION
+        assert 'JSON assertion failed: $.ready' in r.stderr
+        assert 'expected: true' in r.stderr
+        assert 'actual: "true"' in r.stderr
+
+    def test_regression_int_1_vs_bool_true_should_fail(self):
+        body = json.dumps({'ready': 1})
+        responses.add(
+            responses.GET,
+            DUMMY_URL,
+            body=body,
+            content_type='application/json',
+        )
+        r = http(
+            '--assert-json', '$.ready=true',
+            DUMMY_URL,
+            tolerate_error_exit_status=True,
+        )
+        assert r.exit_status == ExitStatus.ERROR_JSON_ASSERTION
+        assert 'JSON assertion failed: $.ready' in r.stderr
+        assert 'expected: true' in r.stderr
+        assert 'actual: 1' in r.stderr
+
+    def test_regression_int_0_vs_bool_false_should_fail(self):
+        body = json.dumps({'ready': 0})
+        responses.add(
+            responses.GET,
+            DUMMY_URL,
+            body=body,
+            content_type='application/json',
+        )
+        r = http(
+            '--assert-json', '$.ready=false',
+            DUMMY_URL,
+            tolerate_error_exit_status=True,
+        )
+        assert r.exit_status == ExitStatus.ERROR_JSON_ASSERTION
+        assert 'JSON assertion failed: $.ready' in r.stderr
+        assert 'expected: false' in r.stderr
+        assert 'actual: 0' in r.stderr
+
+    def test_regression_bool_true_vs_int_1_should_fail(self):
+        body = json.dumps({'ready': True})
+        responses.add(
+            responses.GET,
+            DUMMY_URL,
+            body=body,
+            content_type='application/json',
+        )
+        r = http(
+            '--assert-json', '$.ready=1',
+            DUMMY_URL,
+            tolerate_error_exit_status=True,
+        )
+        assert r.exit_status == ExitStatus.ERROR_JSON_ASSERTION
+        assert 'JSON assertion failed: $.ready' in r.stderr
+        assert 'expected: 1' in r.stderr
+        assert 'actual: true' in r.stderr
