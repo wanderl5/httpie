@@ -246,11 +246,24 @@ def evaluate_assertion(
     )
 
 
+def _is_json_number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
 def _compare_values(actual: Any, expected: Any) -> bool:
     if actual is None and expected is None:
         return True
     if actual is None or expected is None:
         return False
+
+    if isinstance(actual, bool) != isinstance(expected, bool):
+        return False
+
+    if isinstance(actual, bool) and isinstance(expected, bool):
+        return actual == expected
+
+    if _is_json_number(actual) and _is_json_number(expected):
+        return actual == expected
 
     if type(actual) != type(expected):
         return False
