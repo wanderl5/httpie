@@ -71,6 +71,33 @@ class TestParseJsonpath:
             ('recursive', 'email'),
         ]
 
+    def test_missing_closing_bracket_single_quote(self):
+        assert parse_jsonpath("data['profile") is None
+
+    def test_missing_closing_bracket_double_quote(self):
+        assert parse_jsonpath('data["profile') is None
+
+    def test_missing_closing_bracket_array_index(self):
+        assert parse_jsonpath('data.items[0') is None
+
+    def test_missing_closing_bracket_wildcard(self):
+        assert parse_jsonpath('data.items[*') is None
+
+    def test_unclosed_bracket(self):
+        assert parse_jsonpath('data[') is None
+
+    def test_standalone_closing_bracket(self):
+        assert parse_jsonpath('data]') is None
+
+    def test_invalid_char_in_index(self):
+        assert parse_jsonpath('data.items[abc]') is None
+
+    def test_empty_after_dot(self):
+        assert parse_jsonpath('data.') is None
+
+    def test_empty_recursive_descent(self):
+        assert parse_jsonpath('data..') is None
+
 
 class TestJsonpathQuery:
     """Tests for JSONPath query evaluation."""
@@ -395,3 +422,135 @@ class TestProcessExtractFields:
         result = process_extract_fields(env, response, 'data.email')
         assert result is False
         assert 'error: response body is not valid JSON\n' in env.stderr.content
+
+    def test_malformed_jsonpath_missing_closing_bracket(self):
+        class MockResponse:
+            text = json.dumps({'data': {'profile': {'email': 'test@example.com'}}})
+
+        class MockStdout:
+            def __init__(self):
+                self.content = ''
+
+            def write(self, text):
+                self.content += text
+
+            def flush(self):
+                pass
+
+        class MockStderr:
+            def __init__(self):
+                self.content = ''
+
+            def write(self, text):
+                self.content += text
+
+        class MockEnv:
+            def __init__(self):
+                self.stdout = MockStdout()
+                self.stderr = MockStderr()
+
+        env = MockEnv()
+        response = MockResponse()
+
+        result = process_extract_fields(env, response, "data['profile")
+        assert result is False
+        assert 'error: path "data[\'profile" not found in response\n' in env.stderr.content
+
+    def test_malformed_jsonpath_invalid_index(self):
+        class MockResponse:
+            text = json.dumps({'data': {'items': [1, 2, 3]}})
+
+        class MockStdout:
+            def __init__(self):
+                self.content = ''
+
+            def write(self, text):
+                self.content += text
+
+            def flush(self):
+                pass
+
+        class MockStderr:
+            def __init__(self):
+                self.content = ''
+
+            def write(self, text):
+                self.content += text
+
+        class MockEnv:
+            def __init__(self):
+                self.stdout = MockStdout()
+                self.stderr = MockStderr()
+
+        env = MockEnv()
+        response = MockResponse()
+
+        result = process_extract_fields(env, response, 'data.items[abc]')
+        assert result is False
+        assert 'error: path "data.items[abc]" not found in response\n' in env.stderr.content
+
+    def test_malformed_jsonpath_standalone_bracket(self):
+        class MockResponse:
+            text = json.dumps({'data': {'profile': {'email': 'test@example.com'}}})
+
+        class MockStdout:
+            def __init__(self):
+                self.content = ''
+
+            def write(self, text):
+                self.content += text
+
+            def flush(self):
+                pass
+
+        class MockStderr:
+            def __init__(self):
+                self.content = ''
+
+            def write(self, text):
+                self.content += text
+
+        class MockEnv:
+            def __init__(self):
+                self.stdout = MockStdout()
+                self.stderr = MockStderr()
+
+        env = MockEnv()
+        response = MockResponse()
+
+        result = process_extract_fields(env, response, 'data]')
+        assert result is False
+        assert 'error: path "data]" not found in response\n' in env.stderr.content
+
+    def test_malformed_jsonpath_empty_after_dot(self):
+        class MockResponse:
+            text = json.dumps({'data': {'profile': {'email': 'test@example.com'}}})
+
+        class MockStdout:
+            def __init__(self):
+                self.content = ''
+
+            def write(self, text):
+                self.content += text
+
+            def flush(self):
+                pass
+
+        class MockStderr:
+            def __init__(self):
+                self.content = ''
+
+            def write(self, text):
+                self.content += text
+
+        class MockEnv:
+            def __init__(self):
+                self.stdout = MockStdout()
+                self.stderr = MockStderr()
+
+        env = MockEnv()
+        response = MockResponse()
+
+        result = process_extract_fields(env, response, 'data.')
+        assert result is False
+        assert 'error: path "data." not found in response\n' in env.stderr.content

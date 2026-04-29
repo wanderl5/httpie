@@ -50,82 +50,108 @@ def parse_jsonpath(path: str) -> list:
     - ('index', index)
     - ('wildcard', None)
     - ('recursive', key)
+    
+    Returns None if the path is malformed.
     """
     steps = []
     i = 0
+    path_len = len(path)
     
-    # Remove leading $ if present
     if path.startswith('$'):
         i += 1
     
-    while i < len(path):
-        if path[i] == '.':
+    while i < path_len:
+        char = path[i]
+        
+        if char == '.':
             i += 1
-            if i < len(path) and path[i] == '.':
-                # Recursive descent: ..key
+            if i < path_len and path[i] == '.':
+                if i + 1 >= path_len:
+                    return None
                 i += 1
                 key = ''
-                while i < len(path) and path[i] not in '.[':
+                while i < path_len and path[i] not in '.[':
                     key += path[i]
                     i += 1
-                if key:
-                    steps.append(('recursive', key))
+                if not key:
+                    return None
+                steps.append(('recursive', key))
             else:
-                # Property access: .key
+                if i >= path_len:
+                    return None
                 key = ''
-                while i < len(path) and path[i] not in '.[':
+                while i < path_len and path[i] not in '.[]':
                     key += path[i]
                     i += 1
                 if key:
                     steps.append(('property', key))
-        elif path[i] == '[':
+        
+        elif char == '[':
             i += 1
-            # Array index or property access
-            if i < len(path) and path[i] == "'":
-                # ['key']
+            if i >= path_len:
+                return None
+            
+            if path[i] == "'":
                 i += 1
                 key = ''
-                while i < len(path) and path[i] != "'":
+                while i < path_len and path[i] != "'":
                     key += path[i]
                     i += 1
-                i += 1  # skip closing '
-                if i < len(path) and path[i] == ']':
-                    i += 1
+                if i >= path_len:
+                    return None
+                i += 1
+                if i >= path_len or path[i] != ']':
+                    return None
+                i += 1
                 steps.append(('property', key))
-            elif i < len(path) and path[i] == '"':
-                # ["key"]
+            
+            elif path[i] == '"':
                 i += 1
                 key = ''
-                while i < len(path) and path[i] != '"':
+                while i < path_len and path[i] != '"':
                     key += path[i]
                     i += 1
-                i += 1  # skip closing "
-                if i < len(path) and path[i] == ']':
-                    i += 1
-                steps.append(('property', key))
-            elif i < len(path) and path[i] == '*':
-                # [*] wildcard
+                if i >= path_len:
+                    return None
                 i += 1
-                if i < len(path) and path[i] == ']':
-                    i += 1
+                if i >= path_len or path[i] != ']':
+                    return None
+                i += 1
+                steps.append(('property', key))
+            
+            elif path[i] == '*':
+                i += 1
+                if i >= path_len or path[i] != ']':
+                    return None
+                i += 1
                 steps.append(('wildcard', None))
+            
             else:
-                # [index]
+                if not path[i].isdigit() and path[i] != '-':
+                    return None
                 index_str = ''
-                while i < len(path) and path[i] != ']':
+                while i < path_len and path[i] != ']':
+                    if not path[i].isdigit() and path[i] != '-':
+                        return None
                     index_str += path[i]
                     i += 1
-                if i < len(path) and path[i] == ']':
-                    i += 1
+                if i >= path_len:
+                    return None
+                i += 1
                 try:
                     index = int(index_str)
                     steps.append(('index', index))
                 except ValueError:
-                    return None  # Invalid path
+                    return None
+        
+        elif char == ']':
+            return None
+        
         else:
-            # Property access without dot (for first element)
+            if char == ']':
+                return None
             key = ''
-            while i < len(path) and path[i] not in '.[':
+            while i < path_len and path[i] not in '.[]':
                 key += path[i]
                 i += 1
             if key:
