@@ -1,5 +1,4 @@
 import argparse
-import asyncio
 import json
 import os
 import platform
@@ -324,7 +323,7 @@ def read_batch_requests(file_path) -> List[Dict[str, Any]]:
     return requests
 
 
-async def send_batch_request(
+def send_batch_request(
     request_data: Dict[str, Any],
     verify: bool = True,
     timeout: float = 30
@@ -367,11 +366,11 @@ async def send_batch_request(
     return result
 
 
-async def process_batch_requests(
+def process_batch_requests(
     env: Environment,
     args: argparse.Namespace
 ) -> ExitStatus:
-    import asyncio
+    from concurrent.futures import ThreadPoolExecutor
     
     try:
         requests_data = read_batch_requests(args.batch.name)
@@ -384,14 +383,9 @@ async def process_batch_requests(
         return ExitStatus.SUCCESS
     
     concurrency = max(1, args.concurrency)
-    semaphore = asyncio.Semaphore(concurrency)
     
-    async def bounded_send(request_data):
-        async with semaphore:
-            return await send_batch_request(request_data)
-    
-    tasks = [bounded_send(req) for req in requests_data]
-    results = await asyncio.gather(*tasks)
+    with ThreadPoolExecutor(max_workers=concurrency) as executor:
+        results = list(executor.map(send_batch_request, requests_data))
     
     successes = []
     failures = []
@@ -421,7 +415,7 @@ async def process_batch_requests(
 
 
 def run_batch_mode(args: argparse.Namespace, env: Environment) -> ExitStatus:
-    return asyncio.run(process_batch_requests(env, args))
+    return process_batch_requests(env, args)
 
 
 def decode_raw_args(

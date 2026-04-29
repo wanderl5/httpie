@@ -974,7 +974,7 @@ batch.add_argument(
 )
 batch.add_argument(
     '--concurrency',
-    '-c',
+    '-C',
     type=int,
     default=1,
     metavar='N',
