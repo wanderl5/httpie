@@ -949,6 +949,44 @@ troubleshooting.add_argument(
 )
 
 #######################################################################
+# Batch mode
+#######################################################################
+
+batch = options.add_group('Batch mode')
+batch.add_argument(
+    '--batch',
+    '-B',
+    metavar='FILE',
+    type=readable_file_arg,
+    default=None,
+    short_help='Read requests from a file (one JSON per line).',
+    help="""
+    Read multiple requests from FILE, where each line contains a JSON object
+    describing a request. Each JSON object must contain at least a "url" field.
+    Optional fields include "method" (default: GET), "headers" (dict), 
+    "data" (dict or string), and "params" (dict).
+
+    Example file content:
+        {"url": "http://example.org/1"}
+        {"url": "http://example.org/2", "method": "POST", "data": {"foo": "bar"}}
+
+    """,
+)
+batch.add_argument(
+    '--concurrency',
+    '-c',
+    type=int,
+    default=1,
+    metavar='N',
+    short_help='Number of concurrent requests (default: 1).',
+    help="""
+    Set the number of concurrent requests when using --batch.
+    Default is 1 (sequential execution).
+
+    """,
+)
+
+#######################################################################
 # Finalization
 #######################################################################
 

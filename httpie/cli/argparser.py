@@ -159,6 +159,10 @@ class HTTPieArgumentParser(BaseHTTPieArgumentParser):
         self.args, no_options = super().parse_known_args(args, namespace)
         if self.args.debug:
             self.args.traceback = True
+        
+        if getattr(self.args, 'batch', None):
+            return self.args
+        
         self.has_stdin_data = (
             self.env.stdin
             and not self.args.ignore_stdin
