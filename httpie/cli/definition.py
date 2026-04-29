@@ -575,6 +575,25 @@ output_options.add_argument(
 
     """,
 )
+output_options.add_argument(
+    '--extract',
+    '-e',
+    dest='extract_fields',
+    metavar='PATH',
+    short_help='Extract specific fields from JSON response body using JSONPath.',
+    help="""
+    Extract specific fields from the JSON response body using JSONPath syntax.
+    Multiple paths can be specified separated by commas.
+    
+    Examples:
+        --extract data.profile.email
+        -e data.items[*].name
+        -e data.id,data.name
+    
+    If a path does not exist, an error is written to stderr.
+    If the result is an array, each element is printed on a new line.
+    """,
+)
 
 #######################################################################
 # Sessions

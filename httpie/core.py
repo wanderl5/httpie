@@ -1,9 +1,10 @@
 import argparse
+import json
 import os
 import platform
 import sys
 import socket
-from typing import List, Optional, Union, Callable
+from typing import List, Optional, Union, Callable, Any
 
 import requests
 from pygments import __version__ as pygments_version
@@ -26,6 +27,88 @@ from .status import ExitStatus, http_status_to_exit_status
 from .utils import unwrap_context
 from .internal.update_warnings import check_updates
 from .internal.daemon_runner import is_daemon_mode, run_daemon_task
+
+
+def extract_json_field(data: dict, path: str) -> Any:
+    """
+    Extract a field from a JSON object using a dot-separated path.
+    Supports array indexing with [index] syntax.
+    
+    Example:
+        data = {'data': {'profile': {'email': 'test@example.com'}}}
+        extract_json_field(data, 'data.profile.email') -> 'test@example.com'
+        extract_json_field(data, 'data.items[0].name') -> first item's name
+    """
+    keys = path.split('.')
+    result = data
+    
+    for key in keys:
+        if result is None:
+            return None
+        
+        if '[' in key and ']' in key:
+            base_key, index_str = key.split('[')
+            index = int(index_str.rstrip(']'))
+            
+            if base_key:
+                if isinstance(result, dict) and base_key in result:
+                    result = result[base_key]
+                else:
+                    return None
+            
+            if isinstance(result, list) and 0 <= index < len(result):
+                result = result[index]
+            else:
+                return None
+        else:
+            if isinstance(result, dict) and key in result:
+                result = result[key]
+            else:
+                return None
+    
+    return result
+
+
+def process_extract_fields(
+    env: Environment,
+    response: requests.Response,
+    extract_fields: str
+) -> bool:
+    """
+    Process the --extract/-e option: extract specific fields from JSON response.
+    Returns True if extraction was successful, False otherwise.
+    """
+    try:
+        response_body = response.text
+        data = json.loads(response_body)
+    except json.JSONDecodeError:
+        env.stderr.write(f'error: response body is not valid JSON\n')
+        return False
+    
+    paths = [p.strip() for p in extract_fields.split(',') if p.strip()]
+    success = True
+    
+    for path in paths:
+        result = extract_json_field(data, path)
+        
+        if result is None:
+            env.stderr.write(f'error: path "{path}" not found in response\n')
+            success = False
+            continue
+        
+        if isinstance(result, list):
+            for item in result:
+                if isinstance(item, (dict, list)):
+                    env.stdout.write(json.dumps(item) + '\n')
+                else:
+                    env.stdout.write(str(item) + '\n')
+        elif isinstance(result, (dict, list)):
+            env.stdout.write(json.dumps(result) + '\n')
+        else:
+            env.stdout.write(str(result) + '\n')
+    
+    env.stdout.flush()
+    return success
 
 
 # noinspection PyDefaultArgument
@@ -231,14 +314,19 @@ def program(args: argparse.Namespace, env: Environment) -> ExitStatus:
                     exit_status = http_status_to_exit_status(http_status=message.status_code, follow=args.follow)
                     if exit_status != ExitStatus.SUCCESS and (not env.stdout_isatty or args.quiet == 1):
                         env.log_error(f'HTTP {message.raw.status} {message.raw.reason}', level=LogLevel.WARNING)
-            write_message(
-                requests_message=message,
-                env=env,
-                output_options=output_options._replace(
-                    body=do_write_body
-                ),
-                processing_options=processing_options
-            )
+            
+            if args.extract_fields and output_options.kind is RequestsMessageKind.RESPONSE:
+                if not process_extract_fields(env, message, args.extract_fields):
+                    exit_status = ExitStatus.ERROR
+            else:
+                write_message(
+                    requests_message=message,
+                    env=env,
+                    output_options=output_options._replace(
+                        body=do_write_body
+                    ),
+                    processing_options=processing_options
+                )
             prev_with_body = output_options.body
 
         # Cleanup
