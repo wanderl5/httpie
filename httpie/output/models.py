@@ -25,6 +25,8 @@ class ProcessingOptions(NamedTuple):
     json: bool = False
     format_options: Dict[str, Any] = PARSED_DEFAULT_FORMAT_OPTIONS
 
+    extract_fields: Optional[str] = None
+
     def get_prettify(self, env: Environment) -> List[str]:
         if self.prettify is PRETTY_STDOUT_TTY_ONLY:
             return PRETTY_MAP['all' if env.stdout_isatty else 'none']
