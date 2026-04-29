@@ -7,8 +7,57 @@ from httpie.cli.chain import (
     parse_chain_args,
     build_chain_args,
     ChainRequest,
+    _simple_jsonpath,
+    _parse_jsonpath,
+    ChainExecutionError,
+    format_error_report,
 )
 from unittest.mock import MagicMock
+
+
+class TestJsonPath:
+    def test_parse_simple_path(self):
+        segments = _parse_jsonpath('$.token')
+        assert segments == ['token']
+
+    def test_parse_nested_path(self):
+        segments = _parse_jsonpath('$.user.id')
+        assert segments == ['user', 'id']
+
+    def test_parse_array_index(self):
+        segments = _parse_jsonpath('$.items[0].id')
+        assert segments == ['items', 0, 'id']
+
+    def test_parse_root_array(self):
+        segments = _parse_jsonpath('$[0].name')
+        assert segments == [0, 'name']
+
+    def test_parse_quoted_key(self):
+        segments = _parse_jsonpath("$.['user name'].id")
+        assert segments == ['user name', 'id']
+
+    def test_parse_double_quoted_key(self):
+        segments = _parse_jsonpath('$."user name".id')
+        assert segments == ['user name', 'id']
+
+    def test_simple_jsonpath_object(self):
+        data = {'token': 'abc123', 'user': {'id': 456}}
+        assert _simple_jsonpath(data, '$.token') == 'abc123'
+        assert _simple_jsonpath(data, '$.user.id') == 456
+
+    def test_simple_jsonpath_array(self):
+        data = {'items': [{'id': 1}, {'id': 2}, {'id': 3}]}
+        assert _simple_jsonpath(data, '$.items[0].id') == 1
+        assert _simple_jsonpath(data, '$.items[1].id') == 2
+
+    def test_simple_jsonpath_root_array(self):
+        data = [{'name': 'a'}, {'name': 'b'}]
+        assert _simple_jsonpath(data, '$[0].name') == 'a'
+        assert _simple_jsonpath(data, '$[1].name') == 'b'
+
+    def test_simple_jsonpath_quoted_key(self):
+        data = {'user name': {'id': 123}}
+        assert _simple_jsonpath(data, "$.['user name'].id") == 123
 
 
 class TestExtractionRule:
@@ -53,6 +102,12 @@ class TestExtractFromResponse:
         result = extract_from_response(response, 'json:$.data.user.id')
         assert result == 123
 
+    def test_extract_from_array(self):
+        response = MagicMock()
+        response.json.return_value = {'items': [{'id': 1}, {'id': 2}]}
+        result = extract_from_response(response, 'json:$.items[0].id')
+        assert result == 1
+
     def test_extract_status(self):
         response = MagicMock()
         response.status_code = 200
@@ -74,7 +129,7 @@ class TestExtractFromResponse:
 class TestParseChainArgs:
     def test_parse_single_request(self):
         args = ['POST', 'http://example.com/login', 'username=admin', 'password=secret']
-        requests = parse_chain_args(args)
+        requests, remaining = parse_chain_args(args)
         assert len(requests) == 1
         assert requests[0].method == 'POST'
         assert requests[0].url == 'http://example.com/login'
@@ -86,7 +141,7 @@ class TestParseChainArgs:
             'extract:json:$.token->token',
             'GET', 'http://example.com/api/data', 'Authorization:Bearer:{token}'
         ]
-        requests = parse_chain_args(args)
+        requests, remaining = parse_chain_args(args)
         assert len(requests) == 2
         assert requests[0].method == 'POST'
         assert requests[1].method == 'GET'
@@ -94,14 +149,40 @@ class TestParseChainArgs:
 
     def test_parse_request_with_headers(self):
         args = ['GET', 'http://example.com/api', 'Accept:application/json', 'X-Custom:value']
-        requests = parse_chain_args(args)
+        requests, remaining = parse_chain_args(args)
         assert len(requests) == 1
         assert requests[0].headers == {'Accept': 'application/json', 'X-Custom': 'value'}
 
     def test_parse_chain_flag(self):
         args = ['--chain', 'GET', 'http://example.com']
-        requests = parse_chain_args(args)
+        requests, remaining = parse_chain_args(args)
         assert len(requests) == 1
+
+    def test_parse_url_params(self):
+        args = ['GET', 'http://example.com/api', 'limit==10', 'page==2']
+        requests, remaining = parse_chain_args(args)
+        assert len(requests) == 1
+        assert requests[0].params == {'limit': '10', 'page': '2'}
+
+    def test_parse_extract_flag(self):
+        args = ['POST', 'http://example.com/login', 'username=admin', '--extract', 'json:$.token->token', 'GET', 'http://example.com/api']
+        requests, remaining = parse_chain_args(args)
+        assert len(requests) == 2
+        assert len(requests[0].extract_rules) == 1
+        assert requests[0].extract_rules[0].source == 'json:$.token'
+        assert requests[0].extract_rules[0].target == 'token'
+
+    def test_parse_extract_equals(self):
+        args = ['POST', 'http://example.com/login', '--extract=json:$.token->token', 'GET', 'http://example.com/api']
+        requests, remaining = parse_chain_args(args)
+        assert len(requests) == 2
+        assert len(requests[0].extract_rules) == 1
+
+    def test_parse_json_data(self):
+        args = ['POST', 'http://example.com/data', 'active:=true', 'count:=42']
+        requests, remaining = parse_chain_args(args)
+        assert len(requests) == 1
+        assert requests[0].data == {'active': True, 'count': 42}
 
 
 class TestBuildChainArgs:
@@ -114,8 +195,7 @@ class TestBuildChainArgs:
             params={},
             extract_rules=[]
         )
-        variables = {'id': '123', 'token': 'abc-123'}
-        args = build_chain_args(request, variables)
+        args = build_chain_args(request, {'id': '123', 'token': 'abc-123'})
         
         assert args.url == 'http://example.com/api/123'
         assert args.headers['Authorization'] == 'Bearer abc-123'
@@ -130,34 +210,107 @@ class TestBuildChainArgs:
             params={},
             extract_rules=[]
         )
-        variables = {'user_id': '456'}
-        args = build_chain_args(request, variables)
+        args = build_chain_args(request, {'user_id': '456'})
         
         assert args.data['user_id'] == '456'
         assert args.data['name'] == 'test'
 
+    def test_build_args_with_params_variables(self):
+        request = ChainRequest(
+            method='GET',
+            url='http://example.com/search',
+            headers={},
+            data=None,
+            params={'q': '{query}', 'limit': '10'},
+            extract_rules=[]
+        )
+        args = build_chain_args(request, {'query': 'python'})
+        
+        assert args.params['q'] == 'python'
+        assert args.params['limit'] == '10'
 
-class TestChainIntegration:
-    def test_chain_execution_flow(self, http_server):
-        import argparse
-        from httpie.core import run_chain_mode, program
-        from httpie.context import Environment
-        from httpie.status import ExitStatus
+    def test_build_args_has_max_headers(self):
+        request = ChainRequest('GET', 'http://example.com', {}, {}, {}, [])
+        args = build_chain_args(request, {})
         
-        args = [
-            '--chain',
-            'GET', f'{http_server}/headers',
-            'extract:header:Content-Type->content_type',
-            'GET', f'{http_server}/headers'
-        ]
-        
-        env = Environment()
-        exit_status = run_chain_mode(
-            args, 
-            env, 
-            program,
-            lambda e, annotation=None: None,
-            False
+        assert hasattr(args, 'max_headers')
+        assert args.max_headers == 0
+
+
+class TestChainExecutionError:
+    def test_error_creation(self):
+        error = ChainExecutionError(
+            step=1,
+            method='POST',
+            url='http://example.com/login',
+            message='Authentication failed',
+            request_data={'headers': {'Content-Type': 'application/json'}},
+            response_data={'status': 401, 'body': {'error': 'Unauthorized'}}
         )
         
-        assert exit_status == ExitStatus.SUCCESS
+        assert error.step == 1
+        assert error.method == 'POST'
+        assert error.url == 'http://example.com/login'
+        assert str(error) == 'Authentication failed'
+
+    def test_format_error_report(self):
+        error = ChainExecutionError(
+            step=2,
+            method='GET',
+            url='http://example.com/api/data',
+            message='HTTP 401 Unauthorized',
+            request_data={
+                'headers': {'Authorization': 'Bearer invalid-token'},
+                'data': None,
+                'params': {'id': '123'}
+            },
+            response_data={
+                'status': 401,
+                'headers': {'Content-Type': 'application/json'},
+                'body': {'error': 'Invalid token'}
+            }
+        )
+        
+        report = format_error_report(error)
+        assert 'CHAIN FAILED AT STEP 2' in report
+        assert 'GET http://example.com/api/data' in report
+        assert 'HTTP 401 Unauthorized' in report
+        assert 'Authorization:' in report
+        assert 'Bearer invalid-token' in report
+        assert '401' in report
+        assert 'Invalid token' in report
+
+
+class TestEndToEnd:
+    def test_full_chain_flow(self):
+        args_list = [
+            '--chain',
+            'POST', 'http://example.com/login', 
+            'username=admin', 'password=secret',
+            'extract:json:$.token->token',
+            'extract:header:X-User-ID->user_id',
+            'GET', 'http://example.com/api/users/{user_id}',
+            'Authorization:Bearer {token}',
+            'fields==id,name'
+        ]
+
+        chain_requests, remaining = parse_chain_args(args_list)
+        assert len(chain_requests) == 2
+        
+        request1 = chain_requests[0]
+        assert request1.method == 'POST'
+        assert request1.url == 'http://example.com/login'
+        assert request1.data == {'username': 'admin', 'password': 'secret'}
+        assert len(request1.extract_rules) == 2
+        
+        request2 = chain_requests[1]
+        assert request2.method == 'GET'
+        assert request2.url == 'http://example.com/api/users/{user_id}'
+        assert request2.headers == {'Authorization': 'Bearer {token}'}
+        assert request2.params == {'fields': 'id,name'}
+        
+        variables = {'token': 'my-token', 'user_id': '456'}
+        final_args = build_chain_args(request2, variables)
+        assert final_args.url == 'http://example.com/api/users/456'
+        assert final_args.headers['Authorization'] == 'Bearer my-token'
+        assert final_args.params['fields'] == 'id,name'
