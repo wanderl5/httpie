@@ -153,7 +153,9 @@ def raw_main(
 
 
 def run_chain_mode(args, env, main_program, handle_generic_error, include_traceback):
-    chain_requests = parse_chain_args(args)
+    from httpie.cli.chain import ChainExecutionError, format_error_report
+    
+    chain_requests, remaining_args = parse_chain_args(args)
     if not chain_requests:
         env.log_error('No requests specified in chain mode')
         return ExitStatus.ERROR
@@ -167,14 +169,38 @@ def run_chain_mode(args, env, main_program, handle_generic_error, include_traceb
             env.stdout.write(f'\n=== Request {idx}: {chain_request.method} {chain_request.url} ===\n')
             
             current_status = main_program(args=chain_args, env=env)
-            
-            if current_status != ExitStatus.SUCCESS:
-                env.log_error(f'Chain failed at step {idx}: {chain_request.method} {chain_request.url}')
-                env.log_error(f'Step {idx} exited with status: {current_status}')
-                return current_status
 
+            response_data = None
+            request_data = {
+                'headers': dict(chain_args.headers),
+                'data': chain_args.data,
+                'params': dict(chain_args.params)
+            }
+            
             if hasattr(chain_args, '_last_response'):
                 response = chain_args._last_response
+                response_data = {
+                    'status': response.status_code,
+                    'headers': dict(response.headers),
+                    'body': None
+                }
+                try:
+                    response_data['body'] = response.json()
+                except:
+                    response_data['body'] = response.text[:2000]
+                
+                if response.status_code >= 400:
+                    error = ChainExecutionError(
+                        step=idx,
+                        method=chain_request.method,
+                        url=chain_request.url,
+                        message=f'HTTP {response.status_code} {response.reason}',
+                        request_data=request_data,
+                        response_data=response_data
+                    )
+                    env.stderr.write(format_error_report(error))
+                    return ExitStatus.ERROR
+
                 for rule in chain_request.extract_rules:
                     try:
                         value = extract_from_response(response, rule.source)
@@ -182,8 +208,40 @@ def run_chain_mode(args, env, main_program, handle_generic_error, include_traceb
                             var_name = rule.variable_name or rule.target
                             variables[var_name] = value
                             env.stdout.write(f'Extracted ${var_name} = {value!r}\n')
+                        else:
+                            error = ChainExecutionError(
+                                step=idx,
+                                method=chain_request.method,
+                                url=chain_request.url,
+                                message=f'Extraction failed: {rule.source} returned None',
+                                request_data=request_data,
+                                response_data=response_data
+                            )
+                            env.stderr.write(format_error_report(error))
+                            return ExitStatus.ERROR
                     except Exception as e:
-                        env.log_error(f'Failed to extract {rule.source}: {e}')
+                        error = ChainExecutionError(
+                            step=idx,
+                            method=chain_request.method,
+                            url=chain_request.url,
+                            message=f'Extraction error for {rule.source}: {str(e)}',
+                            request_data=request_data,
+                            response_data=response_data
+                        )
+                        env.stderr.write(format_error_report(error))
+                        return ExitStatus.ERROR
+
+            if current_status != ExitStatus.SUCCESS:
+                error = ChainExecutionError(
+                    step=idx,
+                    method=chain_request.method,
+                    url=chain_request.url,
+                    message=f'Step {idx} exited with status: {current_status.name if hasattr(current_status, "name") else current_status}',
+                    request_data=request_data,
+                    response_data=response_data
+                )
+                env.stderr.write(format_error_report(error))
+                return current_status
 
         except KeyboardInterrupt:
             env.stderr.write('\n')
@@ -191,25 +249,46 @@ def run_chain_mode(args, env, main_program, handle_generic_error, include_traceb
                 raise
             return ExitStatus.ERROR_CTRL_C
         except requests.Timeout:
-            env.log_error(f'Request {idx} timed out.')
+            error = ChainExecutionError(
+                step=idx,
+                method=chain_request.method,
+                url=chain_request.url,
+                message='Request timed out',
+                request_data={'headers': dict(chain_args.headers) if 'chain_args' in locals() else None}
+            )
+            env.stderr.write(format_error_report(error))
             return ExitStatus.ERROR_TIMEOUT
         except requests.exceptions.ConnectionError as exc:
-            annotation = None
+            annotation = ''
             original_exc = unwrap_context(exc)
             if isinstance(original_exc, socket.gaierror):
                 if original_exc.errno == socket.EAI_AGAIN:
-                    annotation = '\nCouldn’t connect to a DNS server.'
+                    annotation = 'Could not connect to a DNS server.'
                 elif original_exc.errno == socket.EAI_NONAME:
-                    annotation = '\nCouldn’t resolve the hostname.'
+                    annotation = 'Could not resolve the hostname.'
                 propagated_exc = original_exc
             else:
                 propagated_exc = exc
-            handle_generic_error(propagated_exc, annotation=annotation)
-            env.log_error(f'Chain failed at step {idx}: {chain_request.method} {chain_request.url}')
+            
+            error = ChainExecutionError(
+                step=idx,
+                method=chain_request.method,
+                url=chain_request.url,
+                message=f'{type(propagated_exc).__name__}: {str(propagated_exc)} {annotation}',
+                request_data={'headers': dict(chain_args.headers) if 'chain_args' in locals() else None}
+            )
+            env.stderr.write(format_error_report(error))
             return ExitStatus.ERROR
         except Exception as e:
             handle_generic_error(e)
-            env.log_error(f'Chain failed at step {idx}: {chain_request.method} {chain_request.url}')
+            error = ChainExecutionError(
+                step=idx,
+                method=chain_request.method,
+                url=chain_request.url,
+                message=str(e),
+                request_data={'headers': dict(chain_args.headers) if 'chain_args' in locals() else None}
+            )
+            env.stderr.write(format_error_report(error))
             return ExitStatus.ERROR
 
     return exit_status
