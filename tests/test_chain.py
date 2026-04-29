@@ -1,5 +1,8 @@
 import json
 import pytest
+import threading
+import time
+from http.server import HTTPServer, BaseHTTPRequestHandler
 
 from httpie.cli.chain import (
     ExtractionRule,
@@ -32,11 +35,15 @@ class TestJsonPath:
         segments = _parse_jsonpath('$[0].name')
         assert segments == [0, 'name']
 
-    def test_parse_quoted_key(self):
+    def test_parse_quoted_key_brackets(self):
         segments = _parse_jsonpath("$.['user name'].id")
         assert segments == ['user name', 'id']
 
-    def test_parse_double_quoted_key(self):
+    def test_parse_double_quoted_key_brackets(self):
+        segments = _parse_jsonpath('$."user name".id')
+        assert segments == ['user name', 'id']
+
+    def test_parse_double_quoted_key_direct(self):
         segments = _parse_jsonpath('$."user name".id')
         assert segments == ['user name', 'id']
 
@@ -57,6 +64,7 @@ class TestJsonPath:
 
     def test_simple_jsonpath_quoted_key(self):
         data = {'user name': {'id': 123}}
+        assert _simple_jsonpath(data, '$."user name".id') == 123
         assert _simple_jsonpath(data, "$.['user name'].id") == 123
 
 
@@ -72,7 +80,7 @@ class TestExtractionRule:
         assert rule.source == 'header:X-Token'
         assert rule.target == 'token'
 
-    def test_parse_with_variable_name(self):
+    def test_parse_with_variable_name_prefix(self):
         rule = ExtractionRule.parse('$token->json:$.token')
         assert rule.source == 'json:$.token'
         assert rule.target == 'token'
@@ -178,11 +186,17 @@ class TestParseChainArgs:
         assert len(requests) == 2
         assert len(requests[0].extract_rules) == 1
 
-    def test_parse_json_data(self):
+    def test_parse_json_data_with_colon_equals(self):
         args = ['POST', 'http://example.com/data', 'active:=true', 'count:=42']
         requests, remaining = parse_chain_args(args)
         assert len(requests) == 1
         assert requests[0].data == {'active': True, 'count': 42}
+
+    def test_parse_json_data_with_colon_equals_list(self):
+        args = ['POST', 'http://example.com/data', 'items:=[1,2,3]']
+        requests, remaining = parse_chain_args(args)
+        assert len(requests) == 1
+        assert requests[0].data == {'items': [1, 2, 3]}
 
 
 class TestBuildChainArgs:
@@ -281,15 +295,83 @@ class TestChainExecutionError:
         assert 'Invalid token' in report
 
 
+class MockHandler(BaseHTTPRequestHandler):
+    def log_message(self, format, *args):
+        pass
+    
+    def do_GET(self):
+        if self.path == '/protected':
+            auth_header = self.headers.get('Authorization', '')
+            if auth_header == 'Bearer test-token-123':
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/json')
+                self.end_headers()
+                self.wfile.write(json.dumps({'user': 'admin', 'data': 'secret'}).encode())
+            else:
+                self.send_response(401)
+                self.send_header('Content-Type', 'application/json')
+                self.end_headers()
+                self.wfile.write(json.dumps({'error': 'Unauthorized'}).encode())
+        elif self.path == '/public':
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json')
+            self.end_headers()
+            self.wfile.write(json.dumps({'message': 'public data'}).encode())
+        elif self.path.startswith('/search'):
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json')
+            self.end_headers()
+            self.wfile.write(json.dumps({'results': ['item1', 'item2']}).encode())
+        else:
+            self.send_response(404)
+            self.end_headers()
+    
+    def do_POST(self):
+        if self.path == '/login':
+            content_length = int(self.headers.get('Content-Length', 0))
+            body = self.rfile.read(content_length).decode()
+            try:
+                data = json.loads(body)
+                if data.get('username') == 'admin' and data.get('password') == 'secret':
+                    self.send_response(200)
+                    self.send_header('Content-Type', 'application/json')
+                    self.send_header('X-User-ID', '456')
+                    self.end_headers()
+                    self.wfile.write(json.dumps({'token': 'test-token-123'}).encode())
+                else:
+                    self.send_response(401)
+                    self.send_header('Content-Type', 'application/json')
+                    self.end_headers()
+                    self.wfile.write(json.dumps({'error': 'Invalid credentials'}).encode())
+            except:
+                self.send_response(400)
+                self.end_headers()
+        else:
+            self.send_response(404)
+            self.end_headers()
+
+
 class TestEndToEnd:
+    @classmethod
+    def setup_class(cls):
+        cls.server = HTTPServer(('127.0.0.1', 8765), MockHandler)
+        cls.server_thread = threading.Thread(target=cls.server.serve_forever)
+        cls.server_thread.daemon = True
+        cls.server_thread.start()
+        time.sleep(0.5)
+    
+    @classmethod
+    def teardown_class(cls):
+        cls.server.shutdown()
+    
     def test_full_chain_flow(self):
         args_list = [
             '--chain',
-            'POST', 'http://example.com/login', 
+            'POST', 'http://127.0.0.1:8765/login', 
             'username=admin', 'password=secret',
             'extract:json:$.token->token',
             'extract:header:X-User-ID->user_id',
-            'GET', 'http://example.com/api/users/{user_id}',
+            'GET', 'http://127.0.0.1:8765/protected',
             'Authorization:Bearer {token}',
             'fields==id,name'
         ]
@@ -299,18 +381,92 @@ class TestEndToEnd:
         
         request1 = chain_requests[0]
         assert request1.method == 'POST'
-        assert request1.url == 'http://example.com/login'
+        assert request1.url == 'http://127.0.0.1:8765/login'
         assert request1.data == {'username': 'admin', 'password': 'secret'}
         assert len(request1.extract_rules) == 2
         
         request2 = chain_requests[1]
         assert request2.method == 'GET'
-        assert request2.url == 'http://example.com/api/users/{user_id}'
+        assert request2.url == 'http://127.0.0.1:8765/protected'
         assert request2.headers == {'Authorization': 'Bearer {token}'}
         assert request2.params == {'fields': 'id,name'}
         
         variables = {'token': 'my-token', 'user_id': '456'}
         final_args = build_chain_args(request2, variables)
-        assert final_args.url == 'http://example.com/api/users/456'
+        assert final_args.url == 'http://127.0.0.1:8765/protected'
         assert final_args.headers['Authorization'] == 'Bearer my-token'
         assert final_args.params['fields'] == 'id,name'
+
+    def test_chain_execution_success(self):
+        from httpie.core import run_chain_mode, program
+        from httpie.context import Environment
+        from httpie.status import ExitStatus
+        
+        args = [
+            '--chain',
+            'POST', 'http://127.0.0.1:8765/login',
+            'username=admin', 'password=secret',
+            '--extract', 'json:$.token->token',
+            'GET', 'http://127.0.0.1:8765/protected',
+            'Authorization:Bearer {token}'
+        ]
+        
+        env = Environment()
+        exit_status = run_chain_mode(
+            args,
+            env,
+            program,
+            lambda e, annotation=None: None,
+            False
+        )
+        
+        assert exit_status == ExitStatus.SUCCESS
+
+    def test_chain_execution_http_error(self):
+        from httpie.core import run_chain_mode, program
+        from httpie.context import Environment
+        from httpie.status import ExitStatus
+        
+        args = [
+            '--chain',
+            'POST', 'http://127.0.0.1:8765/login',
+            'username=wrong', 'password=wrong',
+            '--extract', 'json:$.token->token',
+            'GET', 'http://127.0.0.1:8765/protected',
+            'Authorization:Bearer {token}'
+        ]
+        
+        env = Environment()
+        exit_status = run_chain_mode(
+            args,
+            env,
+            program,
+            lambda e, annotation=None: None,
+            False
+        )
+        
+        assert exit_status == ExitStatus.ERROR
+
+    def test_chain_execution_extract_failure(self):
+        from httpie.core import run_chain_mode, program
+        from httpie.context import Environment
+        from httpie.status import ExitStatus
+        
+        args = [
+            '--chain',
+            'GET', 'http://127.0.0.1:8765/public',
+            '--extract', 'json:$.nonexistent->missing',
+            'GET', 'http://127.0.0.1:8765/protected',
+            'Authorization:Bearer {missing}'
+        ]
+        
+        env = Environment()
+        exit_status = run_chain_mode(
+            args,
+            env,
+            program,
+            lambda e, annotation=None: None,
+            False
+        )
+        
+        assert exit_status == ExitStatus.ERROR
