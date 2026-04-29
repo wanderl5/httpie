@@ -48,16 +48,41 @@ def _parse_jsonpath(path: str) -> List[Union[str, int]]:
             i = end_bracket + 1
             continue
         
+        if remaining[i] == '"':
+            end_quote = remaining.find('"', i + 1)
+            if end_quote == -1:
+                raise ValueError(f"Invalid JSONPath: unclosed quote in {path}")
+            segments.append(remaining[i+1:end_quote])
+            i = end_quote + 1
+            continue
+        
+        if remaining[i] == "'":
+            end_quote = remaining.find("'", i + 1)
+            if end_quote == -1:
+                raise ValueError(f"Invalid JSONPath: unclosed quote in {path}")
+            segments.append(remaining[i+1:end_quote])
+            i = end_quote + 1
+            continue
+        
         dot_pos = remaining.find('.', i)
         bracket_pos = remaining.find('[', i)
+        quote_pos = min(
+            remaining.find('"', i), 
+            remaining.find("'", i)
+        )
         
-        if dot_pos == -1 and bracket_pos == -1:
+        min_pos = None
+        for pos in [dot_pos, bracket_pos, quote_pos]:
+            if pos != -1:
+                if min_pos is None or pos < min_pos:
+                    min_pos = pos
+        
+        if min_pos is None:
             segments.append(remaining[i:])
             break
         
-        next_sep = min(p for p in [dot_pos, bracket_pos] if p != -1)
-        segments.append(remaining[i:next_sep])
-        i = next_sep
+        segments.append(remaining[i:min_pos])
+        i = min_pos
     
     return segments
 
@@ -116,12 +141,18 @@ class ExtractionRule:
         var_name_match = re.match(r'\$(\w+)', source_part)
         if var_name_match:
             variable_name = var_name_match.group(1)
-            source = source_part[len(variable_name) + 1:]
+            if len(source_part) == len(variable_name) + 1:
+                source = target_part
+                target = variable_name
+            else:
+                source = source_part[len(variable_name) + 1:]
+                target = target_part
         else:
             variable_name = None
             source = source_part
+            target = target_part
         
-        return cls(source, target_part, variable_name)
+        return cls(source, target, variable_name)
 
 
 def extract_from_response(response: requests.Response, source: str) -> Any:
@@ -218,6 +249,16 @@ def parse_chain_args(args_list: List[str]) -> Tuple[List[ChainRequest], List[str
                 key = arg[:idx]
                 value = arg[idx + 2:]
                 current_request.params[key] = value
+            elif ':=' in arg:
+                idx = arg.find(':=')
+                key = arg[:idx]
+                value_str = arg[idx + 2:]
+                if not current_request.data:
+                    current_request.data = {}
+                try:
+                    current_request.data[key] = json.loads(value_str)
+                except json.JSONDecodeError:
+                    current_request.data[key] = value_str
             elif '=' in arg:
                 parts = arg.split('=', 1)
                 key, value = parts[0], parts[1]
