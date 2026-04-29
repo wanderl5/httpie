@@ -29,44 +29,176 @@ from .internal.update_warnings import check_updates
 from .internal.daemon_runner import is_daemon_mode, run_daemon_task
 
 
+class PathNotFound:
+    """Sentinel class to distinguish between path not found and JSON null."""
+    pass
+
+
+def parse_jsonpath(path: str) -> list:
+    """
+    Parse a JSONPath expression into a list of steps.
+    
+    Supported syntax:
+    - `.key` or `key` - property access
+    - `['key']` or `["key"]` - property access (quoted)
+    - `[index]` - array index (integer)
+    - `[*]` - array wildcard (all elements)
+    - `..key` - recursive descent (find key anywhere in subtree)
+    
+    Returns a list of tuples (step_type, value):
+    - ('property', key)
+    - ('index', index)
+    - ('wildcard', None)
+    - ('recursive', key)
+    """
+    steps = []
+    i = 0
+    
+    # Remove leading $ if present
+    if path.startswith('$'):
+        i += 1
+    
+    while i < len(path):
+        if path[i] == '.':
+            i += 1
+            if i < len(path) and path[i] == '.':
+                # Recursive descent: ..key
+                i += 1
+                key = ''
+                while i < len(path) and path[i] not in '.[':
+                    key += path[i]
+                    i += 1
+                if key:
+                    steps.append(('recursive', key))
+            else:
+                # Property access: .key
+                key = ''
+                while i < len(path) and path[i] not in '.[':
+                    key += path[i]
+                    i += 1
+                if key:
+                    steps.append(('property', key))
+        elif path[i] == '[':
+            i += 1
+            # Array index or property access
+            if i < len(path) and path[i] == "'":
+                # ['key']
+                i += 1
+                key = ''
+                while i < len(path) and path[i] != "'":
+                    key += path[i]
+                    i += 1
+                i += 1  # skip closing '
+                if i < len(path) and path[i] == ']':
+                    i += 1
+                steps.append(('property', key))
+            elif i < len(path) and path[i] == '"':
+                # ["key"]
+                i += 1
+                key = ''
+                while i < len(path) and path[i] != '"':
+                    key += path[i]
+                    i += 1
+                i += 1  # skip closing "
+                if i < len(path) and path[i] == ']':
+                    i += 1
+                steps.append(('property', key))
+            elif i < len(path) and path[i] == '*':
+                # [*] wildcard
+                i += 1
+                if i < len(path) and path[i] == ']':
+                    i += 1
+                steps.append(('wildcard', None))
+            else:
+                # [index]
+                index_str = ''
+                while i < len(path) and path[i] != ']':
+                    index_str += path[i]
+                    i += 1
+                if i < len(path) and path[i] == ']':
+                    i += 1
+                try:
+                    index = int(index_str)
+                    steps.append(('index', index))
+                except ValueError:
+                    return None  # Invalid path
+        else:
+            # Property access without dot (for first element)
+            key = ''
+            while i < len(path) and path[i] not in '.[':
+                key += path[i]
+                i += 1
+            if key:
+                steps.append(('property', key))
+    
+    return steps
+
+
+def jsonpath_query(data: Any, steps: list, index: int = 0) -> list:
+    """
+    Recursively evaluate JSONPath steps against data.
+    Returns a list of matching values.
+    """
+    if index >= len(steps):
+        return [data]
+    
+    step_type, step_value = steps[index]
+    results = []
+    
+    if step_type == 'property':
+        if isinstance(data, dict) and step_value in data:
+            results.extend(jsonpath_query(data[step_value], steps, index + 1))
+    
+    elif step_type == 'index':
+        if isinstance(data, list) and 0 <= step_value < len(data):
+            results.extend(jsonpath_query(data[step_value], steps, index + 1))
+    
+    elif step_type == 'wildcard':
+        if isinstance(data, list):
+            for item in data:
+                results.extend(jsonpath_query(item, steps, index + 1))
+    
+    elif step_type == 'recursive':
+        # Search recursively for key
+        if isinstance(data, dict):
+            if step_value in data:
+                results.extend(jsonpath_query(data[step_value], steps, index + 1))
+            for value in data.values():
+                results.extend(jsonpath_query(value, steps, index))
+        elif isinstance(data, list):
+            for item in data:
+                results.extend(jsonpath_query(item, steps, index))
+    
+    return results
+
+
 def extract_json_field(data: dict, path: str) -> Any:
     """
-    Extract a field from a JSON object using a dot-separated path.
-    Supports array indexing with [index] syntax.
+    Extract fields from a JSON object using JSONPath.
+    Returns PathNotFound sentinel if path doesn't match,
+    otherwise returns the matching values (as a list).
+    
+    Supports:
+    - data.profile.email - dot notation
+    - data['profile']['email'] - bracket notation
+    - data.items[0] - array index
+    - data.items[*] - array wildcard (all elements)
+    - data..email - recursive descent
     
     Example:
         data = {'data': {'profile': {'email': 'test@example.com'}}}
-        extract_json_field(data, 'data.profile.email') -> 'test@example.com'
-        extract_json_field(data, 'data.items[0].name') -> first item's name
+        extract_json_field(data, 'data.profile.email') -> ['test@example.com']
+        extract_json_field(data, 'data.items[*].name') -> ['Item 1', 'Item 2']
     """
-    keys = path.split('.')
-    result = data
+    steps = parse_jsonpath(path)
+    if steps is None:
+        return PathNotFound
     
-    for key in keys:
-        if result is None:
-            return None
-        
-        if '[' in key and ']' in key:
-            base_key, index_str = key.split('[')
-            index = int(index_str.rstrip(']'))
-            
-            if base_key:
-                if isinstance(result, dict) and base_key in result:
-                    result = result[base_key]
-                else:
-                    return None
-            
-            if isinstance(result, list) and 0 <= index < len(result):
-                result = result[index]
-            else:
-                return None
-        else:
-            if isinstance(result, dict) and key in result:
-                result = result[key]
-            else:
-                return None
+    results = jsonpath_query(data, steps)
+    if not results:
+        return PathNotFound
     
-    return result
+    return results
 
 
 def process_extract_fields(
@@ -91,21 +223,22 @@ def process_extract_fields(
     for path in paths:
         result = extract_json_field(data, path)
         
-        if result is None:
+        if result is PathNotFound:
             env.stderr.write(f'error: path "{path}" not found in response\n')
             success = False
             continue
         
-        if isinstance(result, list):
-            for item in result:
-                if isinstance(item, (dict, list)):
-                    env.stdout.write(json.dumps(item) + '\n')
-                else:
-                    env.stdout.write(str(item) + '\n')
-        elif isinstance(result, (dict, list)):
-            env.stdout.write(json.dumps(result) + '\n')
-        else:
-            env.stdout.write(str(result) + '\n')
+        for item in result:
+            if isinstance(item, (dict, list)):
+                env.stdout.write(json.dumps(item) + '\n')
+            elif item is None:
+                env.stdout.write('null\n')
+            elif isinstance(item, bool):
+                env.stdout.write('true\n' if item else 'false\n')
+            elif isinstance(item, (int, float)):
+                env.stdout.write(str(item) + '\n')
+            else:
+                env.stdout.write(json.dumps(item) + '\n')
     
     env.stdout.flush()
     return success
