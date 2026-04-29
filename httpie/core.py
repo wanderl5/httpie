@@ -1,9 +1,11 @@
 import argparse
+import asyncio
+import json
 import os
 import platform
 import sys
 import socket
-from typing import List, Optional, Union, Callable
+from typing import List, Optional, Union, Callable, Dict, Any
 
 import requests
 from pygments import __version__ as pygments_version
@@ -12,7 +14,7 @@ from requests import __version__ as requests_version
 from . import __version__ as httpie_version
 from .cli.constants import OUT_REQ_BODY
 from .cli.nested_json import NestedJSONSyntaxError
-from .client import collect_messages
+from .client import collect_messages, build_requests_session, make_send_kwargs, make_send_kwargs_mergeable_from_env
 from .context import Environment, LogLevel
 from .downloads import Downloader
 from .models import (
@@ -172,6 +174,9 @@ def program(args: argparse.Namespace, env: Environment) -> ExitStatus:
     The main program without error handling.
 
     """
+    if getattr(args, 'batch', None):
+        return run_batch_mode(args, env)
+    
     # TODO: Refactor and drastically simplify, especially so that the separator logic is elsewhere.
     exit_status = ExitStatus.SUCCESS
     downloader = None
@@ -280,6 +285,143 @@ def print_debug_info(env: Environment):
     env.stderr.write('\n\n')
     env.stderr.write(repr(plugin_manager))
     env.stderr.write('\n')
+
+
+class BatchRequestResult:
+    def __init__(self, index: int, url: str, method: str):
+        self.index = index
+        self.url = url
+        self.method = method
+        self.status_code = None
+        self.error = None
+        self.response_summary = None
+        self.duration = None
+
+
+def read_batch_requests(file_path) -> List[Dict[str, Any]]:
+    requests = []
+    with open(file_path, 'r', encoding='utf-8') as f:
+        for line_num, line in enumerate(f, 1):
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                request_data = json.loads(line)
+                if 'url' not in request_data:
+                    raise ValueError('Missing "url" field')
+                requests.append({
+                    'index': line_num,
+                    'url': request_data['url'],
+                    'method': request_data.get('method', 'GET'),
+                    'headers': request_data.get('headers', {}),
+                    'data': request_data.get('data'),
+                    'params': request_data.get('params', {}),
+                })
+            except json.JSONDecodeError as e:
+                raise ValueError(f'Line {line_num}: Invalid JSON: {e}')
+            except ValueError as e:
+                raise ValueError(f'Line {line_num}: {e}')
+    return requests
+
+
+async def send_batch_request(
+    request_data: Dict[str, Any],
+    verify: bool = True,
+    timeout: float = 30
+) -> BatchRequestResult:
+    import time
+    result = BatchRequestResult(
+        index=request_data['index'],
+        url=request_data['url'],
+        method=request_data['method']
+    )
+    
+    start_time = time.time()
+    try:
+        requests_session = build_requests_session(verify=verify)
+        
+        send_kwargs = {
+            'timeout': timeout,
+            'allow_redirects': True,
+        }
+        
+        response = requests_session.request(
+            method=request_data['method'],
+            url=request_data['url'],
+            headers=request_data.get('headers'),
+            data=request_data.get('data'),
+            params=request_data.get('params'),
+            **send_kwargs
+        )
+        
+        result.status_code = response.status_code
+        
+        content_length = len(response.content) if response.content else 0
+        result.response_summary = f'{response.status_code} {response.reason} ({content_length} bytes)'
+        
+    except Exception as e:
+        result.error = str(e)
+        result.response_summary = f'ERROR: {e}'
+    
+    result.duration = time.time() - start_time
+    return result
+
+
+async def process_batch_requests(
+    env: Environment,
+    args: argparse.Namespace
+) -> ExitStatus:
+    import asyncio
+    
+    try:
+        requests_data = read_batch_requests(args.batch.name)
+    except ValueError as e:
+        env.stderr.write(f'Error reading batch file: {e}\n')
+        return ExitStatus.ERROR
+    
+    if not requests_data:
+        env.stderr.write('No requests found in batch file\n')
+        return ExitStatus.SUCCESS
+    
+    concurrency = max(1, args.concurrency)
+    semaphore = asyncio.Semaphore(concurrency)
+    
+    async def bounded_send(request_data):
+        async with semaphore:
+            return await send_batch_request(request_data)
+    
+    tasks = [bounded_send(req) for req in requests_data]
+    results = await asyncio.gather(*tasks)
+    
+    successes = []
+    failures = []
+    
+    for result in results:
+        status_line = f'[{result.index}] {result.method} {result.url} -> {result.response_summary}'
+        if result.error or (result.status_code and result.status_code >= 400):
+            failures.append((result.index, status_line))
+        else:
+            successes.append(status_line)
+        env.stdout.write(status_line + '\n')
+        env.stdout.flush()
+    
+    total = len(results)
+    success_count = len(successes)
+    failure_count = len(failures)
+    
+    env.stdout.write(f'\n=== Summary ===\n')
+    env.stdout.write(f'Total: {total}, Success: {success_count}, Failed: {failure_count}\n')
+    
+    if failures:
+        env.stdout.write('\nFailed requests:\n')
+        for idx, line in failures:
+            env.stdout.write(f'  {line}\n')
+    
+    return ExitStatus.SUCCESS if failure_count == 0 else ExitStatus.ERROR
+
+
+def run_batch_mode(args: argparse.Namespace, env: Environment) -> ExitStatus:
+    return asyncio.run(process_batch_requests(env, args))
 
 
 def decode_raw_args(
