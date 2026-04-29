@@ -804,6 +804,53 @@ network.add_argument(
 )
 
 #######################################################################
+# Request Chain
+#######################################################################
+
+chain = options.add_group('Request Chain')
+chain.add_argument(
+    '--chain',
+    action='store_true',
+    default=False,
+    short_help='Enable request chain mode for sequential requests with data extraction.',
+    help="""
+    Enable request chain mode. In this mode, you can specify multiple requests
+    separated by HTTP method keywords, and extract data from one response to
+    use in subsequent requests.
+    
+    Example usage:
+        http --chain POST http://example.com/login username=admin password=secret \
+          extract:token->json:$.token \
+          GET http://example.com/api/data Authorization:Bearer:{token}
+    
+    Extraction sources:
+        header:NAME     - Extract from response header
+        json:PATH       - Extract using JSONPath from response body
+        status          - Extract HTTP status code
+        body            - Extract entire response body
+    
+    Injection targets:
+        Use {variable_name} in URL, headers, or data fields
+    
+    """,
+)
+chain.add_argument(
+    '--extract',
+    action='append',
+    dest='extract_rules',
+    metavar='RULE',
+    short_help='Define extraction rules for request chain.',
+    help="""
+    Define extraction rules in format: source->target
+    
+    Example:
+        --extract 'json:$.token->token'
+        --extract 'header:X-Token->token'
+    
+    """,
+)
+
+#######################################################################
 # SSL
 #######################################################################
 

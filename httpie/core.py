@@ -12,6 +12,12 @@ from requests import __version__ as requests_version
 from . import __version__ as httpie_version
 from .cli.constants import OUT_REQ_BODY
 from .cli.nested_json import NestedJSONSyntaxError
+from .cli.chain import (
+    parse_chain_args,
+    build_chain_args,
+    extract_from_response,
+    ExtractionRule,
+)
 from .client import collect_messages
 from .context import Environment, LogLevel
 from .downloads import Downloader
@@ -72,6 +78,9 @@ def raw_main(
             return ExitStatus.SUCCESS
 
     exit_status = ExitStatus.SUCCESS
+
+    if '--chain' in args:
+        return run_chain_mode(args, env, main_program, handle_generic_error, include_traceback)
 
     try:
         parsed_args = parser.parse_args(
@@ -139,6 +148,69 @@ def raw_main(
             # TODO: Further distinction between expected and unexpected errors.
             handle_generic_error(e)
             exit_status = ExitStatus.ERROR
+
+    return exit_status
+
+
+def run_chain_mode(args, env, main_program, handle_generic_error, include_traceback):
+    chain_requests = parse_chain_args(args)
+    if not chain_requests:
+        env.log_error('No requests specified in chain mode')
+        return ExitStatus.ERROR
+
+    variables = {}
+    exit_status = ExitStatus.SUCCESS
+
+    for idx, chain_request in enumerate(chain_requests, 1):
+        try:
+            chain_args = build_chain_args(chain_request, variables)
+            env.stdout.write(f'\n=== Request {idx}: {chain_request.method} {chain_request.url} ===\n')
+            
+            current_status = main_program(args=chain_args, env=env)
+            
+            if current_status != ExitStatus.SUCCESS:
+                env.log_error(f'Chain failed at step {idx}: {chain_request.method} {chain_request.url}')
+                env.log_error(f'Step {idx} exited with status: {current_status}')
+                return current_status
+
+            if hasattr(chain_args, '_last_response'):
+                response = chain_args._last_response
+                for rule in chain_request.extract_rules:
+                    try:
+                        value = extract_from_response(response, rule.source)
+                        if value is not None:
+                            var_name = rule.variable_name or rule.target
+                            variables[var_name] = value
+                            env.stdout.write(f'Extracted ${var_name} = {value!r}\n')
+                    except Exception as e:
+                        env.log_error(f'Failed to extract {rule.source}: {e}')
+
+        except KeyboardInterrupt:
+            env.stderr.write('\n')
+            if include_traceback:
+                raise
+            return ExitStatus.ERROR_CTRL_C
+        except requests.Timeout:
+            env.log_error(f'Request {idx} timed out.')
+            return ExitStatus.ERROR_TIMEOUT
+        except requests.exceptions.ConnectionError as exc:
+            annotation = None
+            original_exc = unwrap_context(exc)
+            if isinstance(original_exc, socket.gaierror):
+                if original_exc.errno == socket.EAI_AGAIN:
+                    annotation = '\nCouldn’t connect to a DNS server.'
+                elif original_exc.errno == socket.EAI_NONAME:
+                    annotation = '\nCouldn’t resolve the hostname.'
+                propagated_exc = original_exc
+            else:
+                propagated_exc = exc
+            handle_generic_error(propagated_exc, annotation=annotation)
+            env.log_error(f'Chain failed at step {idx}: {chain_request.method} {chain_request.url}')
+            return ExitStatus.ERROR
+        except Exception as e:
+            handle_generic_error(e)
+            env.log_error(f'Chain failed at step {idx}: {chain_request.method} {chain_request.url}')
+            return ExitStatus.ERROR
 
     return exit_status
 

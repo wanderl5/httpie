@@ -103,6 +103,7 @@ def collect_messages(
         )
     response_count = 0
     expired_cookies = []
+    last_response = None
     while prepared_request:
         yield prepared_request
         if not args.offline:
@@ -130,8 +131,11 @@ def collect_messages(
                     if args.all:
                         yield response
                     continue
+            last_response = response
             yield response
         break
+    
+    setattr(args, '_last_response', last_response)
 
     if httpie_session:
         if httpie_session.is_new() or not args.session_read_only:
