@@ -1,10 +1,11 @@
 import json
+import time
 import pytest
 import tempfile
 from pathlib import Path
 
 from httpie.status import ExitStatus
-from httpie.core import read_batch_requests
+from httpie.core import read_batch_requests, send_batch_request
 from httpie.context import Environment
 from tests.utils import MockEnvironment
 
@@ -74,6 +75,86 @@ class TestBatchRequests:
             assert len(requests) == 0
         finally:
             Path(temp_path).unlink()
+
+
+def test_batch_concurrency_is_effective():
+    with tempfile.NamedTemporaryFile(mode='w', suffix='.json', delete=False) as f:
+        for i in range(5):
+            f.write(f'{{"url": "http://httpbin.org/delay/1"}}\n')
+        temp_path = f.name
+    
+    try:
+        env = MockEnvironment()
+        env.stdout_isatty = False
+        
+        import argparse
+        args = argparse.Namespace()
+        args.batch = open(temp_path, 'r')
+        args.concurrency = 5
+        
+        from httpie.core import run_batch_mode
+        
+        start_time = time.time()
+        exit_status = run_batch_mode(args, env)
+        total_time = time.time() - start_time
+        
+        args.batch.close()
+        
+        assert exit_status == ExitStatus.SUCCESS or exit_status == ExitStatus.ERROR
+        
+        env.stdout.seek(0)
+        output = env.stdout.read()
+        assert '=== Summary ===' in output
+        assert 'Total: 5' in output
+        
+        if exit_status == ExitStatus.SUCCESS:
+            assert total_time < 3, f'Expected concurrent execution to take <3s, took {total_time:.2f}s'
+    
+    finally:
+        Path(temp_path).unlink()
+
+
+def test_batch_sequential_vs_concurrent():
+    with tempfile.NamedTemporaryFile(mode='w', suffix='.json', delete=False) as f:
+        for i in range(3):
+            f.write(f'{{"url": "http://httpbin.org/delay/1"}}\n')
+        temp_path = f.name
+    
+    try:
+        import argparse
+        
+        args_sequential = argparse.Namespace()
+        args_sequential.batch = open(temp_path, 'r')
+        args_sequential.concurrency = 1
+        
+        env_sequential = MockEnvironment()
+        env_sequential.stdout_isatty = False
+        
+        from httpie.core import run_batch_mode
+        
+        start_seq = time.time()
+        run_batch_mode(args_sequential, env_sequential)
+        time_seq = time.time() - start_seq
+        args_sequential.batch.close()
+        
+        args_concurrent = argparse.Namespace()
+        args_concurrent.batch = open(temp_path, 'r')
+        args_concurrent.concurrency = 3
+        
+        env_concurrent = MockEnvironment()
+        env_concurrent.stdout_isatty = False
+        
+        start_conc = time.time()
+        run_batch_mode(args_concurrent, env_concurrent)
+        time_conc = time.time() - start_conc
+        args_concurrent.batch.close()
+        
+        assert time_conc < time_seq * 0.6, (
+            f'Concurrent ({time_conc:.2f}s) should be faster than sequential ({time_seq:.2f}s)'
+        )
+    
+    finally:
+        Path(temp_path).unlink()
 
 
 @pytest.mark.parametrize('concurrency', [1, 3, 5])
